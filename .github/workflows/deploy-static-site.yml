@@ -1,0 +1,44 @@
+# Publishes the repository as a static site so the interactive
+# OpenSCAD WebAssembly viewer in web/ can be used from a browser
+# without installing anything.
+#
+# One-time requirement: the repository owner must allow static site
+# hosting for this repo (Settings → the static site hosting section);
+# the workflow enables it automatically when permitted.
+
+name: Deploy static site
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: deploy-static-site
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure static hosting
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Upload site artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: '.'
+
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
