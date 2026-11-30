@@ -63,6 +63,13 @@ export class Editor {
     return doc ? doc.getValue() : null;
   }
 
+  /** Remove a document from the set (used when switching model versions). */
+  forget(path) {
+    if (!this.docs.has(path)) return;
+    if (this.active === path) this.active = null;
+    this.docs.delete(path);
+  }
+
   isDirty(path) {
     const doc = this.docs.get(path);
     if (!doc) return false;

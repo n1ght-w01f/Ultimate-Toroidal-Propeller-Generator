@@ -112,6 +112,21 @@ a { color: var(--accent-2); }
 .status-extra { color: var(--text-dim); font-family: var(--mono); font-size: 11px; }
 
 .actions { display: flex; align-items: center; gap: 10px; }
+.version-group { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.version-label { font-size: 11px; color: var(--text-dim); text-transform: uppercase; letter-spacing: .06em; }
+#version-select {
+  background: var(--bg-3);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-family: var(--font);
+  font-size: 12px;
+  padding: 6px 8px;
+  max-width: 170px;
+  cursor: pointer;
+}
+.hidden { display: none !important; }
+.param.hidden, .param-group.hidden { display: none; }
 .auto-render {
   display: flex; align-items: center; gap: 5px;
   font-size: 12px; color: var(--text-dim);
@@ -411,6 +426,8 @@ button.export { font-family: var(--mono); font-size: 12px; padding: 6px 10px; }
 @media (max-width: 620px) {
   .brand-text { display: none; }
   .auto-render { display: none; }
+  .version-label { display: none; }
+  #version-select { max-width: 104px; padding: 6px 4px; font-size: 11px; }
   .status { flex: 1 1 auto; margin-left: 2px; max-width: none; }
   #status-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .export-group { padding-left: 8px; gap: 4px; }

@@ -44,6 +44,12 @@ const APP_BASE = new URL('./', import.meta.url);      // …/web/js/
 const WEB_BASE = new URL('../', import.meta.url);     // …/web/
 const REPO_BASE = new URL('../../', import.meta.url); // repository root
 
+// Legacy versions: web/legacy/<id>/ holds verbatim snapshots of older
+// releases (their example.scad + src/). versions.json lists them; see
+// web/legacy/README.md.
+const LEGACY_BASE = new URL('legacy/', WEB_BASE);             // …/web/legacy/
+const LEGACY_MANIFEST_URL = new URL('versions.json', LEGACY_BASE);
+
 // ---------- parameter panel definition ----------
 
 const PARAM_DEFS = [
@@ -100,6 +106,8 @@ let firstRenderDone = false;
 let rawModeOverride = null; // 'raw' when the user asks for the direct result
 let renderTimer = 0;
 let paramTimer = 0;
+let versionManifest = [];   // legacy versions from web/legacy/versions.json
+let activeVersion = 'current';
 const controls = new Map(); // param key -> { input, val, def }
 
 // ---------- DOM helpers ----------
@@ -149,8 +157,10 @@ function splashFail(errText) {
 
 // ---------- sources ----------
 
-async function fetchText(path) {
-  const candidates = [new URL(path, REPO_BASE), new URL(path, WEB_BASE)];
+async function fetchText(path, base = null) {
+  const candidates = base
+    ? [new URL(path, base)]
+    : [new URL(path, REPO_BASE), new URL(path, WEB_BASE)];
   let lastErr = null;
   for (const url of candidates) {
     try {
@@ -162,11 +172,47 @@ async function fetchText(path) {
   throw lastErr || new Error('Not found: ' + path);
 }
 
-async function loadSources() {
+// ---------- versions (current + legacy) ----------
+
+/** File list mounted for a version; legacy entries may declare their own. */
+function activeFileList(versionId = activeVersion) {
+  if (versionId === 'current') return FILE_LIST;
+  const v = versionManifest.find(v => v.id === versionId);
+  return (v && Array.isArray(v.files) && v.files.length) ? v.files : FILE_LIST;
+}
+
+function versionBase(versionId) {
+  return versionId === 'current' ? null : new URL(versionId + '/', LEGACY_BASE);
+}
+
+function versionLabel(versionId) {
+  if (versionId === 'current') return 'current version';
+  const v = versionManifest.find(v => v.id === versionId);
+  return (v && v.label) ? v.label : 'v' + versionId;
+}
+
+/** Read web/legacy/versions.json (missing file or bad JSON → no legacy versions). */
+async function loadVersionManifest() {
+  const resp = await fetch(LEGACY_MANIFEST_URL);
+  if (!resp.ok) throw new Error(`versions.json → HTTP ${resp.status}`);
+  const data = await resp.json();
+  const list = Array.isArray(data) ? data : data.versions;
+  if (!Array.isArray(list)) throw new Error('versions.json: expected a list of versions');
+  return list
+    .filter(v => v && typeof v.id === 'string' && v.id.trim())
+    .map(v => ({
+      id: v.id.trim(),
+      label: typeof v.label === 'string' ? v.label : null,
+      files: Array.isArray(v.files) && v.files.length ? v.files : null,
+    }));
+}
+
+async function loadSources(versionId, onProgress = () => {}) {
+  const base = versionBase(versionId);
   const sources = new Map();
-  for (const path of FILE_LIST) {
-    splashProgress('Fetching ' + path + '…');
-    sources.set(path, await fetchText(path));
+  for (const path of activeFileList(versionId)) {
+    onProgress('Fetching ' + path + '…');
+    sources.set(path, await fetchText(path, base));
   }
   return sources;
 }
@@ -233,13 +279,14 @@ function syncParamPanel(extraction, fnRaw) {
   const params = extraction ? extraction.params : {};
   for (const [key, c] of controls) {
     const raw = key === '$fn' ? fnRaw : params[key];
+    const row = c.input.closest('.param');
     if (raw == null) {
-      if (c.def.type === 'range') {
-        c.input.value = c.def.min;
-        c.val.value = String(c.def.min);
-      }
+      // Known parameter set (extraction worked) but absent from this
+      // version's code → hide the slider; otherwise keep everything shown.
+      if (row) row.classList.toggle('hidden', !!extraction);
       continue;
     }
+    if (row) row.classList.remove('hidden');
     if (c.def.type === 'range') {
       const v = evalSimpleNumber(raw);
       if (v != null) {
@@ -252,6 +299,11 @@ function syncParamPanel(extraction, fnRaw) {
     } else {
       c.input.value = raw.trim();
     }
+  }
+  // Collapse groups left without any visible parameter.
+  for (const group of document.querySelectorAll('#param-groups .param-group')) {
+    const any = [...group.querySelectorAll('.param')].some(r => !r.classList.contains('hidden'));
+    group.classList.toggle('hidden', !any);
   }
 }
 
@@ -277,7 +329,7 @@ function onParamChanged(def) {
 
 function buildFSFiles() {
   const files = [];
-  for (const path of FILE_LIST) {
+  for (const path of activeFileList()) {
     const content = editor.getValue(path);
     if (content != null) files.push({ path: VROOT + '/' + path, content });
   }
@@ -286,7 +338,8 @@ function buildFSFiles() {
 
 function currentExtraction() {
   const example = editor.getValue(ACTIVE_DOC);
-  const lib = editor.getValue('src/toroidal_propeller.scad');
+  const libPath = activeFileList().find(p => p !== ACTIVE_DOC && p.startsWith('src/')) || null;
+  const lib = libPath ? editor.getValue(libPath) : null;
   return {
     extraction: extractParams(example, lib),
     fnRaw: extractFn(example),
@@ -317,7 +370,10 @@ async function renderNow({ fit = false } = {}) {
   }).catch((err) => ({ error: String(err.message || err) }));
 
   let bladeRun = Promise.resolve(null);
-  const wrapper = (!rawModeOverride && extraction) ? buildBladeWrapper(extraction.params) : null;
+  // The enhanced preview understands the current (v4) module only; legacy
+  // versions render their direct OpenSCAD result.
+  const isCurrent = activeVersion === 'current';
+  const wrapper = (isCurrent && !rawModeOverride && extraction) ? buildBladeWrapper(extraction.params) : null;
   if (wrapper) {
     const bladeFiles = files.filter(f => f.path.startsWith(VROOT + '/src/'))
       .concat([{ path: VROOT + '/.webpreview/blades.scad', content: wrapper }]);
@@ -381,7 +437,7 @@ async function renderNow({ fit = false } = {}) {
   firstRenderDone = true;
 
   setExportsEnabled(true);
-  updateBanner(mode, openDropped);
+  updateBanner(mode, openDropped, isCurrent);
   syncParamPanel(extraction, currentExtraction().fnRaw);
 
   const bboxText = `${(b[3] - b[0]).toFixed(1)}×${(b[4] - b[1]).toFixed(1)}×${(b[5] - b[2]).toFixed(1)} mm`;
@@ -391,17 +447,21 @@ async function renderNow({ fit = false } = {}) {
     `${elapsed.toFixed(2)} s`);
 }
 
-function updateBanner(mode, openDropped) {
+function updateBanner(mode, openDropped, isCurrent) {
   const banner = $('#mode-banner');
   const text = $('#mode-banner-text');
   const rawBtn = $('#btn-raw-mode');
   if (mode === 'enhanced') {
     banner.classList.remove('hidden');
+    rawBtn.classList.remove('hidden');
     text.textContent = 'OpenSCAD drops the open blade surfaces during CSG (upstream issue #42), so the hub was rendered directly and the blades were rendered, capped and placed by the viewer. Exports use this stitched model.';
     rawBtn.textContent = 'raw result';
-  } else if (openDropped && rawModeOverride === 'raw') {
+  } else if (openDropped) {
     banner.classList.remove('hidden');
-    text.textContent = 'Raw result: OpenSCAD dropped the open blade surfaces (issue #42), so only the hub is shown.';
+    rawBtn.classList.toggle('hidden', !isCurrent);
+    text.textContent = isCurrent
+      ? 'Raw result: OpenSCAD dropped the open blade surfaces (issue #42), so only the hub is shown.'
+      : 'OpenSCAD dropped the open blade surfaces (issue #42), so only the hub is shown. The enhanced preview is only available for the current version.';
     rawBtn.textContent = 'restore enhanced';
   } else {
     banner.classList.add('hidden');
@@ -518,10 +578,67 @@ function wireUI() {
   });
 }
 
+// ---------- version selector ----------
+
+function buildVersionSelect() {
+  const host = $('#version-select');
+  host.textContent = '';
+  const current = el('option', null, 'Current version');
+  current.value = 'current';
+  host.appendChild(current);
+  for (const v of versionManifest) {
+    const o = el('option', null, v.label || ('v' + v.id + ' · legacy'));
+    o.value = v.id;
+    host.appendChild(o);
+  }
+  if (versionManifest.length) host.value = activeVersion;
+  else $('#version-group').classList.add('hidden');
+  host.addEventListener('change', () => switchVersion(host.value));
+}
+
+/** Swap the loaded sources for another version and render it. */
+async function switchVersion(id) {
+  const prev = activeVersion;
+  if (!editor || id === prev) return;
+  clearTimeout(renderTimer);
+  clearTimeout(paramTimer);
+  renderSeq++;
+  engine.cancelAll();
+  $('#btn-render').classList.remove('rendering');
+  $('#mode-banner').classList.add('hidden');
+
+  let sources;
+  try {
+    sources = await loadSources(id, (msg) => setStatus('busy', msg));
+  } catch (e) {
+    $('#version-select').value = prev;
+    setStatus('error', 'Could not load ' + versionLabel(id), e.message);
+    pushLog('stderr', 'Version switch failed: ' + e, 'viewer');
+    return;
+  }
+
+  activeVersion = id;
+  rawModeOverride = null;
+  firstRenderDone = false;
+  lastBBoxDiag = 0;
+
+  const keep = new Set(sources.keys());
+  for (const path of [...editor.docs.keys()]) {
+    if (!keep.has(path)) editor.forget(path);
+  }
+  for (const [path, content] of sources) editor.setDoc(path, content);
+  editor.show(ACTIVE_DOC);
+  buildFileTabs();
+  const { extraction, fnRaw } = currentExtraction();
+  syncParamPanel(extraction, fnRaw);
+  pushLog('stdout', 'Switched to the ' + versionLabel(id) + ' sources.', 'viewer');
+  renderNow();
+}
+
 function buildFileTabs() {
   const host = $('#file-tabs');
   host.textContent = '';
-  for (const path of FILE_LIST) {
+  for (const path of activeFileList()) {
     const tab = el('button', 'file-tab' + (path === editor.active ? ' active' : ''), path);
     tab.addEventListener('click', () => {
       editor.show(path);
@@ -537,9 +654,17 @@ async function boot() {
   wireUI();
   viewer = new Viewer($('#gl-host'));
 
+  try {
+    versionManifest = await loadVersionManifest();
+  } catch (e) {
+    versionManifest = [];
+    pushLog('stderr', 'No legacy version manifest loaded: ' + e.message, 'viewer');
+  }
+  buildVersionSelect();
+
   let sources;
   try {
-    sources = await loadSources();
+    sources = await loadSources('current', splashProgress);
   } catch (e) {
     splashFail(
       'The model sources could not be fetched (' + e.message + ').\n' +
