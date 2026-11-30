@@ -1,0 +1,9 @@
+{
+  "versions": [
+    {
+      "id": "3.0.1",
+      "label": "v3.0.1 · legacy",
+      "files": ["example.scad", "src/toroidal_propeller.scad"]
+    }
+  ]
+}
